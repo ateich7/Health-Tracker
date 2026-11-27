@@ -1357,10 +1357,44 @@ div {
 /* Log list: each card is a "chip" (see toggleTask) that logs one thing.
    Completed cards sink to the bottom via flex order so only what's still
    outstanding today floats to the top. */
+/* Row-wrap so completed cards (which sink to the end via order:1) can sit
+   side by side as small equal tiles; everything else takes a full row. */
 .home-log-list {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: wrap;
   gap: 10px;
+  --home-tile-cols: 5;
+}
+
+#page-home .home-log-list > * {
+  flex: 0 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+/* Completed + collapsed: equal-width tiles, up to 5 per row, icon + check only */
+#page-home .home-log-list > .home-log-card.completed:not(.editing) {
+  flex: 0 0 calc((100% - (var(--home-tile-cols) - 1) * 10px) / var(--home-tile-cols));
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 4px;
+  min-height: 0;
+}
+
+#page-home .home-log-list > .home-log-card.completed:not(.editing) h2 {
+  gap: 4px;
+  justify-content: center;
+}
+
+#page-home .home-log-list > .home-log-card.completed:not(.editing) h2 .chip-check {
+  margin-left: 0;
+  font-size: 18px !important;
+}
+
+#page-home .home-log-list > .home-log-card.completed:not(.editing) .diet-day-label {
+  display: none;
 }
 
 .home-log-list > .completed {
