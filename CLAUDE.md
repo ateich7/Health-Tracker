@@ -66,6 +66,9 @@ Each tab (sleep, signals, workout, social — both sidebar `.nav-item` and mobil
 ### Workout drafts
 The active workout form saves to `localStorage` (`saveWorkoutDraft()`) on every input and is cleared on successful save. It is intentionally **not** auto-restored — the Workout page always opens to the plain Mon/Wed/Fri picker.
 
+### Workout form: target reps + form quality
+Each exercise in the form has a target-reps stepper (not for runs) and a Low/Med/Hi form-quality rating. Both are saved inside the `exercises` JSONB as optional `target` (int) and `quality` (`low`/`med`/`hi`) — no schema change; old rows simply lack them. The next session's target comes from `WorkoutHistory.lastTargetsByExercise()` (includes today, so a re-opened plan keeps the just-saved target); "Last: …" shows the previous quality via `lastPerformedByExercise()`. An exercise counts as done (auto-collapses, next one opens) only once every set is filled **and** it's rated. Each set row has a one-tap fill button (reps = target, weight = set above or last session's). Tapping a day on the picker starts it immediately; today's plan is highlighted.
+
 ### Session timer
 Starts on the first input event in a workout session. Adds 15 minutes to the elapsed time to account for warm-up before the timer started.
 

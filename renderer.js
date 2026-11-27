@@ -98,6 +98,11 @@ const friWorkout = [
 ];
 
 const WORKOUT_PLANS = { mon: monWorkout, wed: wedWorkout, fri: friWorkout };
+const WORKOUT_PLAN_META = [
+  { key: 'mon', label: 'Monday',    icon: 'accessibility_new' },
+  { key: 'wed', label: 'Wednesday', icon: 'directions_run' },
+  { key: 'fri', label: 'Friday',    icon: 'fitness_center' },
+];
 
 // localStorage keys from older versions that cached workout data. Nothing reads
 // them anymore, but a leftover `planWorkoutDates` once pinned the workout form to
@@ -256,6 +261,9 @@ async function loadData() {
 
   populateExerciseSelect();
   renderWorkoutHistory();
+  // The picker rendered before data loaded; redo it so its exercise counts
+  // reflect each plan's last session
+  if (document.getElementById('page-workout').classList.contains('workout-selecting')) renderWorkoutSelector();
   // getQuote(); // Quote card hidden from Home (kept for possible re-add)
   updateSocialUI();
   updateUI();
@@ -1673,37 +1681,70 @@ document.addEventListener('click', (e) => {
 // lose progress if they accidentally navigate away.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Builds the HTML for one set row — input fields vary by exercise type
-function createSet(exercise, setIndex) {
-  const label = `<span class="set-label">Set ${setIndex + 1}</span>`;
+// The exercise's name as shown in its header (the <p> also holds the target badge)
+function exerciseName(exEl) {
+  return exEl.querySelector('.ex-name').textContent;
+}
+
+// Exercise type key used for data-type, column headers and the set grid
+function exerciseType(exercise) {
+  return exercise.isRun ? 'run' : exercise.isLift ? 'lift' : 'bw';
+}
+
+// Form-quality ratings, saved per exercise as `quality` in workout_logs.exercises.
+// Labels are text (not just colors) so they read on a grayscale phone screen.
+const QUALITY_LEVELS = ['low', 'med', 'hi'];
+const QUALITY_LABELS = { low: 'Low', med: 'Med', hi: 'Hi' };
+
+// Default target reps the first time an exercise is done with this feature:
+// the best set from its last session, else 10.
+const DEFAULT_TARGET_REPS = 10;
+function defaultTargetReps(prevSets) {
+  const reps = (prevSets || []).map(s => s[0]).filter(v => v > 0);
+  return reps.length ? Math.round(Math.max(...reps)) : DEFAULT_TARGET_REPS;
+}
+
+// Builds the HTML for one set row: set number, the type's inputs, and a
+// one-tap "fill" button. Placeholders show what to aim for (target reps,
+// last session's weight / run) so the column headers carry the units.
+function createSet(exercise, setIndex, target, prevSet) {
+  const num  = `<span class="set-label">${setIndex + 1}</span>`;
+  const fill = `<button type="button" class="set-fill" data-act="fill-set" title="Fill with target" aria-label="Fill set ${setIndex + 1}">
+      <span class="material-icons">done</span></button>`;
 
   if (exercise.isRun) {
     return `
       <div class="set">
-        ${label}
-        <input type="number" inputmode="decimal" placeholder="Miles">
-        <input type="number" inputmode="numeric" placeholder="Min" min="0">
-        <input type="number" inputmode="numeric" placeholder="Sec" min="0" max="59">
-      </div>
-    `;
+        ${num}
+        <input type="number" inputmode="decimal" placeholder="${prevSet?.[0] || 'mi'}">
+        <input type="number" inputmode="numeric" placeholder="${prevSet?.[1] ?? 'min'}" min="0">
+        <input type="number" inputmode="numeric" placeholder="${prevSet ? String(prevSet[2] || 0).padStart(2, '0') : 'sec'}" min="0" max="59">
+        ${fill}
+      </div>`;
   }
 
   if (exercise.isLift) {
     return `
       <div class="set">
-        ${label}
-        <input type="number" inputmode="numeric" placeholder="Reps">
-        <input type="number" inputmode="decimal" placeholder="Lbs">
-      </div>
-    `;
+        ${num}
+        <input type="number" inputmode="numeric" class="set-reps" placeholder="${target}">
+        <input type="number" inputmode="decimal" placeholder="${prevSet?.[1] || 'lbs'}">
+        ${fill}
+      </div>`;
   }
 
   return `
     <div class="set">
-      ${label}
-      <input type="number" inputmode="numeric" step="0.1" placeholder="Reps">
-    </div>
-  `;
+      ${num}
+      <input type="number" inputmode="numeric" step="0.1" class="set-reps" placeholder="${target}">
+      ${fill}
+    </div>`;
+}
+
+// Column headers above the set rows (units live here, not in placeholders)
+function createSetsHead(exercise) {
+  const cols = exercise.isRun ? ['Miles', 'Min', 'Sec'] : exercise.isLift ? ['Reps', 'Lbs'] : ['Reps'];
+  return `<div class="ex-sets-head"><span>Set</span>${cols.map(c => `<span>${c}</span>`).join('')}<span></span></div>`;
 }
 
 // Formats a set array for display (e.g. "10×25, 8×25" for lifts, "1.5mi 28:30" for runs)
@@ -1721,37 +1762,67 @@ function formatPrevSets(sets, isLift, isRun) {
   return sets.map(s => s[0] || 0).join(', ');
 }
 
-// Builds the HTML for one exercise block (header + collapsible set inputs)
-// prevSets: sets from the last session that included this exercise (or undefined)
-function createExercise(exercise, prevSets) {
-  const prevText = prevSets ? formatPrevSets(prevSets, exercise.isLift, exercise.isRun) : '';
-  const prevHtml = prevText
-    ? `<span class="ex-prev">Last: ${prevText}</span>`
-    : '';
+// " · Hi form" suffix for summaries, or '' when unrated
+function formatQuality(quality) {
+  return QUALITY_LABELS[quality] ? ` · ${QUALITY_LABELS[quality]} form` : '';
+}
 
-  let html = `<div class="exercise" draggable="true">`;
+// Builds the HTML for one exercise block (header + collapsible body).
+// prev:   the exercise as saved in its last performed session ({sets, quality}) or undefined
+// target: target reps carried over from last time (ignored for runs)
+function createExercise(exercise, prev, target) {
+  const type = exerciseType(exercise);
+  target = target || defaultTargetReps(prev?.sets);
+  const prevText = prev ? formatPrevSets(prev.sets, exercise.isLift, exercise.isRun) + formatQuality(prev.quality) : '';
+  const prevHtml = prevText ? `<span class="ex-prev">Last: ${prevText}</span>` : '';
+  const goalHtml = type === 'run' ? '' : `<span class="ex-goal">Target ${target}</span>`;
+
+  let html = `<div class="exercise ex-${type}" draggable="true" data-type="${type}" data-target="${type === 'run' ? '' : target}" data-quality="">`;
   html += `<div class="exNameForm" onclick="toggleExerciseCollapse(this.closest('.exercise'))">
     <div class="ex-left-col">
       <span class="btn-drag-ex material-icons" title="Drag to reorder" onclick="event.stopPropagation()">drag_indicator</span>
       <div class="ex-name-col">
-        <p>${exercise.name}</p>
+        <p><span class="ex-name">${exercise.name}</span>${goalHtml}</p>
         ${prevHtml}
       </div>
     </div>
     <div class="ex-right-col">
-      <span class="material-icons ex-check-icon" title="All sets logged">check_circle</span>
+      <span class="material-icons ex-check-icon" title="Done">check_circle</span>
       <span class="material-icons ex-chevron">expand_more</span>
-      <button class="btn-remove-ex" onclick="event.stopPropagation(); this.closest('.exercise').remove()" title="Remove exercise">
-        <span class="material-icons">close</span>
-      </button>
     </div>
   </div>`;
 
   html += `<div class="ex-sets-body">`;
-  for (let i = 0; i < exercise.sets; i++) {
-    html += createSet(exercise, i);
+  if (type !== 'run') {
+    html += `
+      <div class="ex-target-row">
+        <span class="ex-field-label">Target reps</span>
+        <div class="stepper">
+          <button type="button" data-act="target-step" data-step="-1" aria-label="Fewer reps">
+            <span class="material-icons">remove</span></button>
+          <input type="number" inputmode="numeric" class="ex-target-input" value="${target}" min="1" max="999" aria-label="Target reps">
+          <button type="button" data-act="target-step" data-step="1" aria-label="More reps">
+            <span class="material-icons">add</span></button>
+        </div>
+      </div>`;
   }
-  html += `</div>`;
+  html += createSetsHead(exercise) + `<div class="ex-sets">`;
+  for (let i = 0; i < exercise.sets; i++) {
+    html += createSet(exercise, i, target, prev?.sets?.[i] || prev?.sets?.[prev.sets.length - 1]);
+  }
+  html += `</div>
+    <div class="ex-quality-row">
+      <span class="ex-field-label">Form quality</span>
+      <div class="quality-seg" role="radiogroup" aria-label="Form quality">
+        ${QUALITY_LEVELS.map(q => `<button type="button" class="quality-opt q-${q}" data-act="quality" data-q="${q}" role="radio" aria-checked="false">${QUALITY_LABELS[q]}</button>`).join('')}
+      </div>
+    </div>
+    <div class="ex-actions-row">
+      <button type="button" class="ex-link-btn" data-act="add-set"><span class="material-icons">add</span>Set</button>
+      <button type="button" class="ex-link-btn" data-act="remove-set"><span class="material-icons">remove</span>Set</button>
+      <button type="button" class="ex-link-btn ex-remove" data-act="remove-ex"><span class="material-icons">delete_outline</span>Remove</button>
+    </div>
+  </div>`;
 
   html += `</div>`;
   return html;
@@ -1777,18 +1848,23 @@ function toggleExerciseCollapse(exEl) {
 // Set width (1/2/3 inputs) tells us the exercise type, per the same
 // convention used when saving/loading workouts (bodyweight/lift/run).
 function getExerciseSetValues(exEl) {
-  return [...exEl.querySelectorAll('.ex-sets-body .set')].map(setEl =>
+  return [...exEl.querySelectorAll('.ex-sets .set')].map(setEl =>
     [...setEl.querySelectorAll('input')].map(i => i.value)
   );
 }
 
-function isExerciseComplete(exEl) {
+function areSetsFilled(exEl) {
   const sets = getExerciseSetValues(exEl);
   return sets.length > 0 && sets.every(set => set.every(v => v.trim() !== ''));
 }
 
-// Shows/hides the green "Logged: …" line under the exercise name once every
-// set is filled in, so a collapsed, finished exercise still shows what was entered.
+// Done = every set filled in AND a form-quality rating picked
+function isExerciseComplete(exEl) {
+  return areSetsFilled(exEl) && !!exEl.dataset.quality;
+}
+
+// Shows/hides the green "Logged: …" line under the exercise name once it's
+// done, so a collapsed, finished exercise still shows what was entered.
 function updateExerciseSummary(exEl, complete) {
   const nameCol = exEl.querySelector('.ex-name-col');
   let summaryEl = nameCol.querySelector('.ex-logged-summary');
@@ -1797,8 +1873,8 @@ function updateExerciseSummary(exEl, complete) {
     return;
   }
   const sets = getExerciseSetValues(exEl);
-  const width = sets[0].length;
-  const text = formatPrevSets(sets, width === 2, width === 3);
+  const type = exEl.dataset.type;
+  const text = formatPrevSets(sets, type === 'lift', type === 'run') + formatQuality(exEl.dataset.quality);
   if (!summaryEl) {
     summaryEl = document.createElement('span');
     summaryEl.className = 'ex-logged-summary';
@@ -1807,39 +1883,128 @@ function updateExerciseSummary(exEl, complete) {
   summaryEl.textContent = `Logged: ${text}`;
 }
 
+// Re-derives an exercise's done / needs-rating state. With `advance`, a newly
+// finished exercise collapses and the next unfinished one opens.
+function refreshExerciseState(exEl, advance) {
+  const setsDone   = areSetsFilled(exEl);
+  const complete   = setsDone && !!exEl.dataset.quality;
+  const wasComplete = exEl.classList.contains('ex-complete');
+  exEl.classList.toggle('ex-needs-quality', setsDone && !complete);
+  exEl.classList.toggle('ex-complete', complete);
+  updateExerciseSummary(exEl, complete);
+
+  if (advance && complete && !wasComplete && !exEl.classList.contains('ex-collapsed')) {
+    exEl.classList.add('ex-collapsed');
+    advanceToNextExercise(exEl);
+    fitWorkoutHistoryRows();
+  }
+  updateWorkoutProgress();
+}
+
 // Fires on every keystroke. Only handles the "un-completing" direction (user
 // clears a field they'd already filled) so a stale "complete" state doesn't
-// linger. The auto-collapse itself waits for focusout (see below) so we never
-// yank an exercise closed while the user is still mid-keystroke on a value.
+// linger. The auto-collapse itself waits for focusout / the quality tap so we
+// never yank an exercise closed while the user is still mid-keystroke.
 function handleExerciseInput(e) {
   const exEl = e.target.closest('.exercise');
-  if (!exEl || !exEl.classList.contains('ex-complete')) return;
-  if (!isExerciseComplete(exEl)) {
-    exEl.classList.remove('ex-complete');
-    updateExerciseSummary(exEl, false);
+  if (!exEl) return;
+  if (e.target.classList.contains('ex-target-input')) { applyTarget(exEl, e.target.value); return; }
+  if (!areSetsFilled(exEl) && (exEl.classList.contains('ex-complete') || exEl.classList.contains('ex-needs-quality'))) {
+    refreshExerciseState(exEl, false);
   }
 }
 
-// Fires when a field loses focus (tab, tap elsewhere, keyboard dismissed).
-// Marks an exercise complete once all its sets are filled, and auto-collapses
-// it so the gym-goer isn't stuck scrolling past exercises they've already
-// finished. Opens the next unfinished exercise below it, keeping the flow
-// moving top-to-bottom.
+// Fires when a set field loses focus (tab, tap elsewhere, keyboard dismissed).
+// Once every set is filled the quality row is highlighted; once it's also
+// rated the exercise completes and auto-collapses (see refreshExerciseState).
 function handleExerciseFieldBlur(e) {
-  if (!e.target.matches('input')) return;
+  if (!e.target.matches('.set input')) return;
   const exEl = e.target.closest('.exercise');
+  if (exEl) refreshExerciseState(exEl, true);
+}
+
+// Enter in a set field jumps to the next field in the same exercise, so a
+// whole exercise can be logged from the keyboard without tapping each box.
+function handleExerciseKeydown(e) {
+  if (e.key !== 'Enter' || !e.target.matches('.set input, .ex-target-input')) return;
+  e.preventDefault();
+  if (e.target.classList.contains('ex-target-input')) { e.target.blur(); return; }
+  const inputs = [...e.target.closest('.ex-sets').querySelectorAll('input')];
+  const next = inputs[inputs.indexOf(e.target) + 1];
+  if (next) next.focus(); else e.target.blur();
+}
+
+// Sets an exercise's target reps (clamped 1–999) and updates the rep
+// placeholders + header badge to match. Saved with the workout by logWorkout().
+function applyTarget(exEl, value) {
+  const target = Math.min(999, Math.max(1, Math.round(parseFloat(value) || 0)));
+  if (!parseFloat(value)) return; // mid-edit (empty field) — keep the old target
+  exEl.dataset.target = target;
+  exEl.querySelectorAll('.set-reps').forEach(i => { i.placeholder = target; });
+  const goal = exEl.querySelector('.ex-goal');
+  if (goal) goal.textContent = `Target ${target}`;
+}
+
+// One-tap fill for a set: reps = target, weight = the set above's weight
+// (or last session's, shown as the placeholder). Runs copy last session's
+// values. Only empty fields are filled, so a typed value is never overwritten.
+function fillSet(setEl) {
+  const exEl   = setEl.closest('.exercise');
+  const inputs = [...setEl.querySelectorAll('input')];
+  const prevRow = setEl.previousElementSibling;
+  const above  = prevRow ? [...prevRow.querySelectorAll('input')].map(i => i.value) : [];
+  inputs.forEach((input, i) => {
+    if (input.value.trim() !== '') return;
+    let v = '';
+    if (input.classList.contains('set-reps')) v = exEl.dataset.target;
+    else v = above[i] || (isNaN(parseFloat(input.placeholder)) ? '' : input.placeholder);
+    input.value = v;
+  });
+  if (workoutTimerStart === null) workoutTimerStart = Date.now();
+  refreshExerciseState(exEl, false);
+  saveWorkoutDraft();
+}
+
+// Delegated handler for every button inside an exercise body (data-act)
+function handleExerciseAction(e) {
+  const btn = e.target.closest('[data-act]');
+  if (!btn || !btn.closest('#workout')) return;
+  const exEl = btn.closest('.exercise');
   if (!exEl) return;
+  const act = btn.dataset.act;
 
-  const complete = isExerciseComplete(exEl);
-  if (!complete) return;
-  const wasComplete = exEl.classList.contains('ex-complete');
-  exEl.classList.add('ex-complete');
-  updateExerciseSummary(exEl, true);
-
-  if (!wasComplete && !exEl.classList.contains('ex-collapsed')) {
-    exEl.classList.add('ex-collapsed');
-    advanceToNextExercise(exEl);
+  if (act === 'target-step') {
+    const input = exEl.querySelector('.ex-target-input');
+    input.value = Math.max(1, (parseInt(input.value) || 0) + parseInt(btn.dataset.step));
+    applyTarget(exEl, input.value);
+  } else if (act === 'quality') {
+    const q = exEl.dataset.quality === btn.dataset.q ? '' : btn.dataset.q; // tap again to clear
+    exEl.dataset.quality = q;
+    exEl.querySelectorAll('.quality-opt').forEach(o => {
+      o.classList.toggle('selected', o.dataset.q === q);
+      o.setAttribute('aria-checked', o.dataset.q === q);
+    });
+    refreshExerciseState(exEl, true);
+  } else if (act === 'fill-set') {
+    fillSet(btn.closest('.set'));
+  } else if (act === 'add-set') {
+    const sets = exEl.querySelector('.ex-sets');
+    const last = sets.lastElementChild;
+    const clone = last.cloneNode(true);
+    clone.querySelectorAll('input').forEach(i => { i.value = ''; });
+    clone.querySelector('.set-label').textContent = sets.children.length + 1;
+    sets.appendChild(clone);
+    refreshExerciseState(exEl, false);
+  } else if (act === 'remove-set') {
+    const sets = exEl.querySelector('.ex-sets');
+    if (sets.children.length > 1) sets.lastElementChild.remove();
+    refreshExerciseState(exEl, false);
+  } else if (act === 'remove-ex') {
+    if (!confirm(`Remove ${exerciseName(exEl)} from this workout?`)) return;
+    exEl.remove();
+    updateWorkoutProgress();
   }
+  saveWorkoutDraft();
 }
 
 // Opens the next exercise below the one just finished that isn't already
@@ -1850,6 +2015,17 @@ function advanceToNextExercise(currentEl) {
   const next = exercises.slice(exercises.indexOf(currentEl) + 1)
     .find(el => !el.classList.contains('ex-complete'));
   if (next) next.classList.remove('ex-collapsed');
+}
+
+// "3/5 done" in the form header and on the Log button
+function updateWorkoutProgress() {
+  const all  = document.querySelectorAll('#workout .exercise');
+  const done = document.querySelectorAll('#workout .exercise.ex-complete').length;
+  const text = `${done}/${all.length} done`;
+  const head = document.getElementById('workoutProgress');
+  if (head) head.textContent = text;
+  const btn = document.getElementById('logWorkoutBtn');
+  if (btn) btn.classList.toggle('all-done', all.length > 0 && done === all.length);
 }
 
 // Runs after the form is built (and any saved/prefilled values are applied):
@@ -1868,6 +2044,7 @@ function initExerciseCollapseState(container) {
       exEl.classList.add('ex-collapsed');
     }
   });
+  updateWorkoutProgress();
 }
 
 
@@ -1882,9 +2059,9 @@ function saveWorkoutDraft() {
   const values = [];
 
   exercises.forEach(ex => {
-    const name = ex.querySelector('p').textContent;
+    const name = exerciseName(ex);
     const info = allEx.find(e => e.name.toLowerCase() === name.toLowerCase());
-    const setEls = ex.querySelectorAll('.set');
+    const setEls = ex.querySelectorAll('.ex-sets .set');
 
     exerciseDefs.push({ name, isLift: info?.isLift || false, isRun: info?.isRun || false, sets: setEls.length });
 
@@ -1892,7 +2069,7 @@ function saveWorkoutDraft() {
     setEls.forEach(setDiv => {
       setValues.push(Array.from(setDiv.querySelectorAll('input')).map(i => i.value));
     });
-    values.push({ name, sets: setValues });
+    values.push({ name, sets: setValues, target: ex.dataset.target, quality: ex.dataset.quality });
   });
 
   localStorage.setItem('workoutDraft', JSON.stringify({ date: getToday(), exerciseDefs, values, timerStart: workoutTimerStart }));
@@ -1910,10 +2087,19 @@ function getWorkoutDraft() {
 // Saves today's workout to Supabase, then refreshes everything that reads workoutLogs
 async function logWorkout() {
   const date = getToday();
-  const exercises = [...document.querySelectorAll('#workout .exercise')].map(ex => ({
-    name: ex.querySelector('p').textContent,
-    sets: getExerciseSetValues(ex).map(set => set.map(v => parseFloat(v) || 0))
-  }));
+  // target (reps to aim for) and quality (form rating) ride along in the
+  // exercises JSONB, so no schema change: target carries forward to next
+  // session via WorkoutHistory.lastTargetsByExercise(); runs have no target.
+  const exercises = [...document.querySelectorAll('#workout .exercise')].map(ex => {
+    const saved = {
+      name: exerciseName(ex),
+      sets: getExerciseSetValues(ex).map(set => set.map(v => parseFloat(v) || 0))
+    };
+    const target = parseInt(ex.dataset.target);
+    if (target > 0) saved.target = target;
+    if (QUALITY_LEVELS.includes(ex.dataset.quality)) saved.quality = ex.dataset.quality;
+    return saved;
+  });
 
   // Add 15 minutes to account for warm-up time before the first logged input
   const durationMinutes = workoutTimerStart
@@ -1967,9 +2153,9 @@ function setupExerciseDragDrop(container) {
     if (!ex || ex === dragEl) return;
     const rect = ex.getBoundingClientRect();
     if (e.clientY < rect.top + rect.height / 2) {
-      container.insertBefore(dragEl, ex);
+      ex.parentNode.insertBefore(dragEl, ex);
     } else {
-      container.insertBefore(dragEl, ex.nextElementSibling);
+      ex.parentNode.insertBefore(dragEl, ex.nextElementSibling);
     }
   });
 
@@ -1999,9 +2185,9 @@ function setupExerciseDragDrop(container) {
     if (!target || target === dragEl) return;
     const rect = target.getBoundingClientRect();
     if (touch.clientY < rect.top + rect.height / 2) {
-      container.insertBefore(dragEl, target);
+      target.parentNode.insertBefore(dragEl, target);
     } else {
-      container.insertBefore(dragEl, target.nextElementSibling);
+      target.parentNode.insertBefore(dragEl, target.nextElementSibling);
     }
   }, { passive: false });
 
@@ -2020,11 +2206,13 @@ function bindWorkoutFormListeners(container) {
   container.dataset.listenersBound = 'true';
   container.addEventListener('input', e => {
     if (!e.target.closest('.exercise')) return;
-    if (workoutTimerStart === null) workoutTimerStart = Date.now();
+    if (workoutTimerStart === null && e.target.closest('.set')) workoutTimerStart = Date.now();
     handleExerciseInput(e);
     saveWorkoutDraft();
   });
   container.addEventListener('focusout', handleExerciseFieldBlur);
+  container.addEventListener('keydown', handleExerciseKeydown);
+  container.addEventListener('click', handleExerciseAction);
   setupExerciseDragDrop(container);
 }
 
@@ -2037,22 +2225,36 @@ function renderWorkoutForm(exercises) {
   bindWorkoutFormListeners(container);
   workoutTimerStart = null; // starts on the session's first input (see bindWorkoutFormListeners)
 
-  // "Last: …" per exercise comes from the latest session that included it
-  const lastSets = WorkoutHistory.lastSetsByExercise(workoutLogs, getToday());
+  // "Last: …" per exercise comes from the latest session that included it;
+  // target reps from the latest session that saved one
   const exListOptions = getAllExercises().map(e => `<option value="${e.name}">`).join('');
-  container.innerHTML = exercises
-    .map(ex => createExercise(ex, lastSets.get(WorkoutHistory.exerciseKey(ex.name))))
-    .join('') + `
+  const planLabel = WORKOUT_PLAN_META.find(p => p.key === activePlanKey)?.label || 'Workout';
+  container.innerHTML = `
+    <div class="workout-form-head">
+      <button type="button" class="ex-link-btn" onclick="cancelWorkout()" title="Back to plans">
+        <span class="material-icons">arrow_back</span>
+      </button>
+      <span class="wf-title">${planLabel}</span>
+      <span class="wf-progress" id="workoutProgress"></span>
+    </div>
+    <div id="exerciseList">${exercises.map(createExerciseFromHistory).join('')}</div>
     <datalist id="exerciseOptions">${exListOptions}</datalist>
-    <div class="input-group" id="addExerciseForm" style="margin-top: 4px;">
-      <input type="text" id="newExName" placeholder="Choose or type exercise" list="exerciseOptions" autocomplete="off" oninput="onExerciseNameInput()">
-      <select id="newExType" class="exercise-select" style="flex: 0.7; min-width: 110px;">
+    <button type="button" class="ex-add-toggle" id="addExerciseToggle" onclick="toggleAddExerciseForm(true)">
+      <span class="material-icons">add</span>Add exercise
+    </button>
+    <div class="input-group hidden" id="addExerciseForm">
+      <input type="text" id="newExName" placeholder="Choose or type exercise" list="exerciseOptions" autocomplete="off" oninput="onExerciseNameInput()"
+             onkeydown="if(event.key==='Enter')addExercise()">
+      <select id="newExType" class="exercise-select">
         <option value="bodyweight">Bodyweight</option>
         <option value="lift">Lift</option>
         <option value="run">Run</option>
       </select>
-      <input type="number" id="newExSets" placeholder="Sets" min="1" max="20" value="4" style="flex: 0.3; min-width: 60px;">
+      <input type="number" id="newExSets" placeholder="Sets" min="1" max="20" value="4" aria-label="Sets">
       <button class="btn-primary" onclick="addExercise()">Add</button>
+      <button type="button" class="ex-link-btn" onclick="toggleAddExerciseForm(false)" title="Cancel">
+        <span class="material-icons">close</span>
+      </button>
     </div>
     <button class="btn-primary" id="logWorkoutBtn" onclick="logWorkout()">Log Workout</button>
   `;
@@ -2064,6 +2266,36 @@ function renderWorkoutForm(exercises) {
   // form, resizing #workoutHistory's flex-allocated space — see the same
   // note in renderWorkoutSelector().
   fitWorkoutHistoryRows();
+}
+
+// Builds one exercise block with its last session ("Last: …" + quality) and
+// carried-over target reps looked up from workoutLogs
+function createExerciseFromHistory(exercise) {
+  const k = WorkoutHistory.exerciseKey(exercise.name);
+  const prev   = WorkoutHistory.lastPerformedByExercise(workoutLogs, getToday()).get(k);
+  // Targets include today's logged session: re-opening a plan later today
+  // should keep the target just saved, not revert to last week's
+  const target = WorkoutHistory.lastTargetsByExercise(workoutLogs).get(k);
+  return createExercise(exercise, prev, target);
+}
+
+// Shows the add-exercise fields only when asked, instead of a permanent
+// row of inputs at the bottom of every workout
+function toggleAddExerciseForm(open) {
+  document.getElementById('addExerciseForm').classList.toggle('hidden', !open);
+  document.getElementById('addExerciseToggle').classList.toggle('hidden', open);
+  if (open) document.getElementById('newExName').focus();
+}
+
+// Back to the plan picker. The draft is never auto-restored (see CLAUDE.md),
+// so anything typed is lost — confirm first if there is any.
+function cancelWorkout() {
+  const typed = [...document.querySelectorAll('#workout .set input')].some(i => i.value.trim() !== '');
+  if (typed && !confirm('Discard this workout? Nothing has been logged yet.')) return;
+  activePlanKey = null;
+  workoutTimerStart = null;
+  localStorage.removeItem('workoutDraft');
+  renderWorkoutSelector();
 }
 
 // When the user picks an existing exercise from the datalist, auto-fill its type and set count
@@ -2098,9 +2330,15 @@ async function addExercise() {
     localStorage.setItem('customExercises', JSON.stringify(custom));
   }
 
-  const prevSets = WorkoutHistory.lastSetsByExercise(workoutLogs, getToday()).get(WorkoutHistory.exerciseKey(name));
-  document.getElementById('addExerciseForm').insertAdjacentHTML('beforebegin', createExercise(exercise, prevSets));
+  const list = document.getElementById('exerciseList');
+  list.insertAdjacentHTML('beforeend', createExerciseFromHistory(exercise));
+  const added = list.lastElementChild;
+  // Open the new exercise (respecting the 2-open limit) so it's ready to log
+  added.classList.add('ex-collapsed');
+  toggleExerciseCollapse(added);
   nameInput.value = '';
+  toggleAddExerciseForm(false);
+  updateWorkoutProgress();
   saveWorkoutDraft();
 }
 
@@ -2151,7 +2389,9 @@ function renderWorkoutHistory() {
     const exerciseLines = (row.exercises || []).map(ex => {
       const info    = allEx.find(e => e.name.toLowerCase() === ex.name.toLowerCase());
       const summary = formatPrevSets(ex.sets, info?.isLift || false, info?.isRun || false);
-      return `<div class="wh-ex"><span class="wh-exname">${ex.name}</span><span class="wh-exsets">${summary}</span></div>`;
+      const target  = ex.target ? `<span class="wh-target">goal ${ex.target}</span>` : '';
+      const quality = QUALITY_LABELS[ex.quality] ? `<span class="wh-quality q-${ex.quality}">${QUALITY_LABELS[ex.quality]}</span>` : '';
+      return `<div class="wh-ex"><span class="wh-exname">${ex.name}${target}</span><span class="wh-exsets">${summary}${quality}</span></div>`;
     }).join('');
     return `
       <div class="wh-row" onclick="this.classList.toggle('wh-open')">
@@ -2250,25 +2490,22 @@ function renderWorkoutSelector() {
   document.getElementById('page-workout').classList.add('workout-selecting');
   const container = document.getElementById('workout');
 
-  const plans = [
-    { key: 'mon', label: 'Monday', icon: 'accessibility_new' },
-    { key: 'wed', label: 'Wednesday', icon: 'directions_run' },
-    { key: 'fri', label: 'Friday', icon: 'fitness_center' },
-  ];
-
+  // One tap on a day starts it (no separate select-then-Start step); today's
+  // plan is marked so it's the obvious choice.
+  const todayKey = getDay().toLowerCase();
   container.innerHTML = `
     <div class="workout-selector-row">
-      ${plans.map(p => `
-        <label class="workout-plan-option" onclick="selectWorkoutPlan('${p.key}')">
-          <input type="radio" name="workoutPlan" value="${p.key}" style="display:none">
+      ${WORKOUT_PLAN_META.map(p => {
+        const last = WorkoutHistory.lastWorkoutForPlan(workoutLogs, p.key, WORKOUT_PLANS[p.key], getToday());
+        const count = (last ? last.exercises : WORKOUT_PLANS[p.key]).length;
+        return `
+        <button type="button" class="workout-plan-option${p.key === todayKey ? ' today' : ''}" onclick="startWorkout('${p.key}')">
+          ${p.key === todayKey ? '<span class="plan-today">Today</span>' : ''}
           <span class="material-icons plan-icon">${p.icon}</span>
           <div class="plan-name">${p.label}</div>
-        </label>
-      `).join('')}
-      <button class="btn-primary workout-start-btn" onclick="startWorkout()">
-        <span class="material-icons">play_arrow</span>
-        Start Workout
-      </button>
+          <div class="plan-exercises">${count} exercises</div>
+        </button>`;
+      }).join('')}
     </div>
   `;
 
@@ -2279,21 +2516,10 @@ function renderWorkoutSelector() {
   fitWorkoutHistoryRows();
 }
 
-// Highlights the clicked plan option
-function selectWorkoutPlan(key) {
-  document.querySelectorAll('.workout-plan-option').forEach(el => el.classList.remove('selected'));
-  const radio = document.querySelector(`.workout-plan-option input[value="${key}"]`);
-  if (radio) {
-    radio.checked = true;
-    radio.closest('.workout-plan-option').classList.add('selected');
-  }
-}
-
-// Loads the form for the selected plan, using the exercises from the last time
+// Loads the form for the tapped plan, using the exercises from the last time
 // that plan was done (falls back to the hardcoded plan the first time)
-function startWorkout() {
-  const planKey = document.querySelector('input[name="workoutPlan"]:checked')?.value;
-  if (!planKey) return;
+function startWorkout(planKey) {
+  if (!WORKOUT_PLANS[planKey]) return;
   activePlanKey = planKey; // logWorkout() tags the saved row with it
 
   const plan = WORKOUT_PLANS[planKey];

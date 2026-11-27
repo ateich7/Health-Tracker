@@ -633,20 +633,6 @@ canvas {
   font-weight: bold;
 }
 
-.set {
-  display: flex;             /* inputs inside each set */
-  gap: var(--space5);                  /* space between inputs in one set */
-  flex: 1 1 0;               /* sets grow/shrink equally to fill row */
-  min-width: 100px;          /* prevents sets from getting too small */
-  box-sizing: border-box;
-  align-items: stretch;      /* inputs fill set height */
-}
-
-.set input {
-  flex: 1 1 0;               /* grow/shrink to fill set */
-  min-width: 40px;           /* don’t get too tiny */
-  box-sizing: border-box;
-}
 
 .exercise {
   display: flex;
@@ -661,14 +647,6 @@ canvas {
   border-bottom: none;
 }
 
-.ex-sets-body {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
-  gap: var(--space9);
-  width: 100%;
-  padding-top: 8px;
-}
 
 .exercise.ex-collapsed .ex-sets-body {
   display: none;
@@ -887,13 +865,6 @@ canvas {
   margin-top: 0.15rem;
 }
 
-/* ── Set label (shown on mobile) ── */
-.set-label {
-  display: none;
-  font-size: 11px;
-  color: var(--bb);
-  margin-bottom: 2px;
-}
 
 /* ── Bottom nav (hidden on desktop) ── */
 .bottom-nav {
@@ -1960,54 +1931,7 @@ div {
     color: var(--b);
   }
 
-  .ex-sets-body {
-    flex-direction: column;
-    gap: 6px;
-  }
 
-  .set {
-    flex: none;
-    min-width: unset;
-    width: 100%;
-    gap: 8px;
-  }
-
-  .set-label {
-    display: block;
-  }
-
-  .set input {
-    min-height: 52px;
-    font-size: 20px;
-    text-align: center;
-    padding: 8px;
-  }
-
-  /* Add-exercise form: stack fields */
-  #addExerciseForm {
-    flex-direction: column;
-    gap: 8px;
-    border-top: 1px solid var(--border);
-    padding-top: 14px;
-    margin-top: 4px;
-  }
-
-  #addExerciseForm > * {
-    flex: none !important;
-    width: 100% !important;
-    min-width: unset !important;
-  }
-
-  /* Log workout button: full-width, large, sits at the end of the card (not floating) */
-  #logWorkoutBtn {
-    position: static;
-    width: 100%;
-    min-height: 54px;
-    font-size: 18px;
-    margin-top: 14px;
-    background: var(--p900);
-    color: var(--p300);
-  }
 
   /* Auth card */
   .auth-card {
@@ -2560,3 +2484,370 @@ div {
 .diet-stat-losing      { color: var(--diet-losing); }
 .diet-stat-maintaining { color: var(--diet-maintaining); }
 .diet-stat-gaining     { color: var(--diet-gaining); }
+
+/* ─── Workout form v2 ───────────────────────────────────────────────────────
+   Each exercise body: target-reps stepper, a header row + one grid row per
+   set (number | inputs | one-tap fill), form-quality segmented control, and
+   small set/remove actions. --cols is the number of inputs per set. */
+.exercise.ex-bw   { --cols: 1; }
+.exercise.ex-lift { --cols: 2; }
+.exercise.ex-run  { --cols: 3; }
+
+.workout-form-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.wf-title {
+  flex: 1;
+  font-size: 1.1em;
+  font-weight: 700;
+  color: var(--b);
+}
+
+.wf-progress {
+  font-size: 13px;
+  color: var(--p300);
+  white-space: nowrap;
+}
+
+.ex-goal {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background: var(--objbg);
+  color: var(--h);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.ex-sets-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 560px;
+  padding: 10px 0 2px 24px; /* lines up under the name, past the drag handle */
+  box-sizing: border-box;
+}
+
+.ex-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bb);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ex-target-row,
+.ex-quality-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--br);
+  overflow: hidden;
+}
+
+.stepper button {
+  background: var(--objbg);
+  border: none;
+  color: var(--b);
+  width: 40px;
+  height: 38px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 0;
+}
+
+.stepper button:hover { background: var(--objbghov); }
+.stepper button .material-icons { font-size: 20px; }
+
+.stepper .ex-target-input {
+  width: 56px;
+  min-width: 0;
+  height: 38px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  text-align: center;
+  font-size: 17px;
+  font-weight: 700;
+  -moz-appearance: textfield;
+}
+
+.ex-sets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ex-sets-head,
+.set {
+  display: grid;
+  grid-template-columns: 22px repeat(var(--cols, 2), minmax(0, 1fr)) 40px;
+  gap: 8px;
+  align-items: center;
+}
+
+.ex-sets-head span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bb);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.ex-sets-head span:first-child { text-align: left; }
+
+.set-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bb);
+}
+
+.set input {
+  min-width: 0;
+  width: 100%;
+  height: 42px;
+  padding: 6px;
+  font-size: 17px;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.set input::placeholder { color: rgba(255, 255, 255, 0.3); }
+
+/* Hide number spinners: they're tiny and fight with taps */
+.set input::-webkit-outer-spin-button,
+.set input::-webkit-inner-spin-button,
+.stepper input::-webkit-outer-spin-button,
+.stepper input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.set-fill {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--bb);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.set-fill:hover { color: var(--b); border-color: var(--b); }
+.set-fill .material-icons { font-size: 20px; }
+
+/* A set with every field filled: its fill button turns into a solid check */
+.set:not(:has(input:placeholder-shown)) .set-fill {
+  background: var(--s600);
+  border-color: var(--s600);
+  color: #00210d;
+}
+
+.quality-seg {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--br);
+  overflow: hidden;
+}
+
+.quality-opt {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  border-left: 1px solid var(--border);
+  color: var(--h);
+  min-width: 58px;
+  height: 38px;
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.quality-opt:first-child { border-left: none; }
+.quality-opt:hover { background: var(--objbghov); }
+
+/* Selected = solid white fill + dark text: reads in grayscale, not just color */
+.quality-opt.selected {
+  background: var(--b);
+  color: #001427;
+}
+
+/* All sets in but not rated yet: nudge toward the quality row */
+.exercise.ex-needs-quality .ex-quality-row .ex-field-label { color: #FFD60A; }
+.exercise.ex-needs-quality .quality-seg { border-color: #FFD60A; }
+
+.ex-actions-row {
+  display: flex;
+  gap: 4px;
+}
+
+.ex-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: none;
+  border: none;
+  padding: 6px 8px;
+  color: var(--bb);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: var(--br);
+}
+
+.ex-link-btn:hover { color: var(--b); background: var(--objbg); }
+.ex-link-btn .material-icons { font-size: 18px; }
+.ex-link-btn.ex-remove { margin-left: auto; }
+.ex-link-btn.ex-remove:hover { color: #FF6B6B; }
+
+.ex-add-toggle {
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: transparent;
+  border: 1px dashed var(--border);
+  border-radius: var(--br);
+  color: var(--bb);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ex-add-toggle:hover { color: var(--b); border-color: var(--b); }
+
+#addExerciseForm {
+  margin-top: 10px;
+  align-items: center;
+}
+
+#addExerciseForm #newExType { flex: 0.7; min-width: 110px; }
+#addExerciseForm #newExSets { flex: 0.3; min-width: 60px; }
+
+.hidden { display: none !important; }
+
+/* Sticky on desktop, so it needs an opaque fill or the list shows through */
+#logWorkoutBtn {
+  z-index: 2;
+  background: #1f4f7a;
+}
+
+#logWorkoutBtn:hover { background: #2a5f8e; }
+
+#logWorkoutBtn.all-done {
+  background: var(--s600);
+  color: #00210d;
+}
+
+/* Plan picker: each day is one tap to start */
+button.workout-plan-option {
+  position: relative;
+  font: inherit;
+  color: inherit;
+  border-width: 2px;
+}
+
+.workout-plan-option.today {
+  border-color: var(--s600);
+}
+
+.workout-plan-option.today .plan-icon { color: var(--s600); }
+
+.plan-today {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--s600);
+}
+
+/* History: target + quality tags */
+.wh-target {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--bb);
+}
+
+.wh-quality {
+  margin-left: 8px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--h);
+}
+
+.wh-quality.q-hi { background: var(--b); color: #001427; border-color: var(--b); }
+
+@media (max-width: 768px) {
+  .ex-sets-body { padding-left: 0; max-width: none; }
+
+  .set input { height: 50px; font-size: 20px; }
+
+  .set-fill { width: 44px; height: 44px; }
+  .ex-sets-head,
+  .set { grid-template-columns: 22px repeat(var(--cols, 2), minmax(0, 1fr)) 44px; }
+
+  .stepper button { width: 46px; height: 44px; }
+  .stepper .ex-target-input { height: 44px; }
+
+  .quality-opt { height: 44px; min-width: 0; flex: 1; }
+  .quality-seg { flex: 1; max-width: 240px; }
+
+  #addExerciseForm {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  #addExerciseForm > * {
+    flex: none !important;
+    width: 100% !important;
+    min-width: unset !important;
+  }
+
+  #addExerciseForm .ex-link-btn { justify-content: center; }
+
+  #logWorkoutBtn {
+    position: static;
+    width: 100%;
+    min-height: 54px;
+    font-size: 18px;
+    margin-top: 14px;
+  }
+
+  #logWorkoutBtn:not(.all-done) {
+    background: var(--p900);
+    color: var(--p300);
+  }
+}

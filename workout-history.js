@@ -37,15 +37,37 @@ const WorkoutHistory = (() => {
   // exercise missing from the latest session still shows its own last result.
   function lastSetsByExercise(logs, excludeDate) {
     const last = new Map();
+    for (const [name, ex] of lastPerformedByExercise(logs, excludeDate)) last.set(name, ex.sets);
+    return last;
+  }
+
+  // Same lookup, but returns the whole saved exercise ({ name, sets, target,
+  // quality }) so "Last: …" can show the form-quality rating too.
+  function lastPerformedByExercise(logs, excludeDate) {
+    const last = new Map();
     for (const row of newestFirst(logs, excludeDate)) {
       for (const ex of row.exercises) {
-        if (!last.has(key(ex.name)) && wasPerformed(ex)) last.set(key(ex.name), ex.sets);
+        if (!last.has(key(ex.name)) && wasPerformed(ex)) last.set(key(ex.name), ex);
       }
     }
     return last;
   }
 
-  return { newestFirst, lastWorkoutForPlan, lastSetsByExercise, exerciseKey: key };
+  // Map of exercise name (lowercased) → the target reps saved with its most
+  // recent session that has one. Deliberately NOT limited to performed
+  // sessions: adjusting a target and then skipping the exercise still carries
+  // the new target forward to next time.
+  function lastTargetsByExercise(logs, excludeDate) {
+    const last = new Map();
+    for (const row of newestFirst(logs, excludeDate)) {
+      for (const ex of row.exercises) {
+        if (!last.has(key(ex.name)) && Number.isFinite(ex.target) && ex.target > 0) last.set(key(ex.name), ex.target);
+      }
+    }
+    return last;
+  }
+
+  return { newestFirst, lastWorkoutForPlan, lastSetsByExercise, lastPerformedByExercise, lastTargetsByExercise, exerciseKey: key };
 })();
 
 if (typeof module !== 'undefined') module.exports = WorkoutHistory;

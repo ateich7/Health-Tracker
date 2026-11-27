@@ -3,7 +3,7 @@
 // plan tag, one-workout-for-all-exercises lookups). Run with `npm test`.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { newestFirst, lastWorkoutForPlan, lastSetsByExercise } = require('../workout-history.js');
+const { newestFirst, lastWorkoutForPlan, lastSetsByExercise, lastPerformedByExercise, lastTargetsByExercise } = require('../workout-history.js');
 
 const MON_PLAN = [{ name: 'Pushups' }, { name: 'Situps' }, { name: 'Wall Angels' }];
 
@@ -52,4 +52,24 @@ test('a newly logged session immediately becomes "last"', () => {
   const next = [...logs, row('11/14/2026', [ex('Pushups', [20])], 'mon')];
   assert.deepEqual(lastSetsByExercise(next, '11/16/2026').get('pushups'), [[20]]);
   assert.equal(lastWorkoutForPlan(next, 'mon', MON_PLAN, '11/16/2026').date, '11/14/2026');
+});
+
+test('target reps carry forward from the newest session that set one', () => {
+  const withTargets = [
+    row('10/1/2026',  [{ name: 'Pushups', sets: [[15]], target: 15 }], 'mon'),
+    row('10/8/2026',  [{ name: 'Pushups', sets: [[0]],  target: 18 }], 'mon'),  // skipped, but target changed
+    row('10/15/2026', [{ name: 'Pushups', sets: [[16]] }], 'mon'),              // legacy row, no target
+    row('10/22/2026', [{ name: 'Pushups', sets: [[20]], target: 20 }], 'mon'),  // "today"
+  ];
+  assert.equal(lastTargetsByExercise(withTargets, '10/22/2026').get('pushups'), 18);
+  assert.equal(lastTargetsByExercise(withTargets, '10/23/2026').get('pushups'), 20);
+  assert.equal(lastTargetsByExercise(logs, TODAY).get('pushups'), undefined); // no targets saved yet
+});
+
+test('last performed exercise keeps its form-quality rating', () => {
+  const rated = [...logs, row('11/1/2026', [{ name: 'Situps', sets: [[30]], quality: 'hi' }], 'mon')];
+  const last = lastPerformedByExercise(rated, TODAY);
+  assert.equal(last.get('situps').quality, 'hi');
+  assert.deepEqual(last.get('situps').sets, [[30]]);
+  assert.equal(last.get('wall angels').quality, undefined);
 });
