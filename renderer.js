@@ -254,7 +254,7 @@ async function loadData() {
     document.getElementById('workoutChip').classList.add('no-task-today');
     document.querySelector('.bottom-nav-item[data-page="workout"]').classList.add('no-task-today');
   }
-  if (workoutLogs.some(e => e.date === today)) {
+  if (workoutLogs.some(e => e.date === today && !isUnfinishedWorkout(e))) {
     const chip = document.getElementById('workoutChip');
     if (!chip.classList.contains('completed')) toggleTask(chip);
   }
@@ -2073,6 +2073,7 @@ function saveWorkoutDraft() {
   });
 
   localStorage.setItem('workoutDraft', JSON.stringify({ date: getToday(), exerciseDefs, values, timerStart: workoutTimerStart }));
+  scheduleUnfinishedSave();
 }
 
 // Returns today's draft if one is stored, otherwise null
@@ -2084,39 +2085,188 @@ function getWorkoutDraft() {
   return null;
 }
 
-// Saves today's workout to Supabase, then refreshes everything that reads workoutLogs
-async function logWorkout() {
-  const date = getToday();
+// ─────────────────────────────────────────────────────────────────────────────
+// UNFINISHED WORKOUTS
+// The open form auto-saves to workout_logs as status 'unfinished' (debounced,
+// ~1s after the last change, and immediately when the app is hidden), so
+// forgetting to tap Log Workout never loses a session. The Workout tab lists
+// unfinished rows with Resume / Log it / Discard. Only 'finished' rows count
+// as today's workout being done (chip). An autosave never overwrites a
+// finished row for the same date.
+// ─────────────────────────────────────────────────────────────────────────────
+let activeWorkoutDate = null;        // date (M/D/YYYY) the open form saves to
+let unfinishedSaveTimer = null;
+let unfinishedSaveChain = Promise.resolve();
+
+function isUnfinishedWorkout(row) {
+  return row && row.status === 'unfinished';
+}
+
+// Reads the open form into the saved exercises shape. `forFinal` stores blank
+// fields as 0 (the long-standing logged format); unfinished saves keep them
+// null so a resumed form can tell "blank" from a real 0 (e.g. 0 lbs).
+function readWorkoutExercises(forFinal) {
   // target (reps to aim for) and quality (form rating) ride along in the
-  // exercises JSONB, so no schema change: target carries forward to next
-  // session via WorkoutHistory.lastTargetsByExercise(); runs have no target.
-  const exercises = [...document.querySelectorAll('#workout .exercise')].map(ex => {
+  // exercises JSONB: target carries forward to next session via
+  // WorkoutHistory.lastTargetsByExercise(); runs have no target.
+  return [...document.querySelectorAll('#workout .exercise')].map(ex => {
     const saved = {
       name: exerciseName(ex),
-      sets: getExerciseSetValues(ex).map(set => set.map(v => parseFloat(v) || 0))
+      sets: getExerciseSetValues(ex).map(set => set.map(v => {
+        if (v.trim() === '') return forFinal ? 0 : null;
+        return parseFloat(v) || 0;
+      }))
     };
     const target = parseInt(ex.dataset.target);
     if (target > 0) saved.target = target;
     if (QUALITY_LEVELS.includes(ex.dataset.quality)) saved.quality = ex.dataset.quality;
     return saved;
   });
+}
 
-  // Add 15 minutes to account for warm-up time before the first logged input
-  const durationMinutes = workoutTimerStart
-    ? Math.round((Date.now() - workoutTimerStart) / 60000) + 15 : 15;
+// Anything worth saving yet? (Opening a plan alone shouldn't create a row.)
+function workoutFormHasEntries() {
+  return [...document.querySelectorAll('#workout .set input')].some(i => i.value.trim() !== '')
+    || [...document.querySelectorAll('#workout .exercise')].some(ex => ex.dataset.quality);
+}
 
-  const row = { user_id: currentUser.id, date, exercises, duration_minutes: durationMinutes, plan_key: activePlanKey };
-  const { error } = await db.from('workout_logs').upsert(row, { onConflict: 'user_id,date' });
-  // Never fail silently: the form (and its draft) stay intact so nothing is lost
-  if (error) { alert(`Workout not saved: ${error.message}`); return; }
+// Session length: timer elapsed + 15 min warm-up. A timer older than 3 hours
+// (e.g. a workout resumed the next day) isn't a real duration, so it's left blank.
+function workoutDurationMinutes(startedAt) {
+  if (!startedAt) return 15;
+  const elapsed = Math.round((Date.now() - startedAt) / 60000);
+  return elapsed > 180 ? null : elapsed + 15;
+}
 
+function setWorkoutSaveStatus(text) {
+  const el = document.getElementById('workoutSaveStatus');
+  if (el) el.textContent = text;
+}
+
+function scheduleUnfinishedSave() {
+  clearTimeout(unfinishedSaveTimer);
+  unfinishedSaveTimer = setTimeout(saveUnfinishedWorkout, 1000);
+}
+
+// Upserts the open form as an unfinished row. Saves are chained so they land
+// in order, and logWorkout() waits on the chain before its final save.
+function saveUnfinishedWorkout() {
+  clearTimeout(unfinishedSaveTimer);
+  unfinishedSaveTimer = null;
+  const date = activeWorkoutDate;
+  if (!date || !currentUser || !document.querySelector('#workout .exercise') || !workoutFormHasEntries()) {
+    return unfinishedSaveChain;
+  }
+  const existing = workoutLogs.find(r => r.date === date);
+  if (existing && !isUnfinishedWorkout(existing)) return unfinishedSaveChain; // never clobber a logged workout
+
+  const row = {
+    user_id: currentUser.id, date, exercises: readWorkoutExercises(false),
+    duration_minutes: null, plan_key: activePlanKey, status: 'unfinished', started_at: workoutTimerStart
+  };
   workoutLogs = [...workoutLogs.filter(r => r.date !== date), row];
+  setWorkoutSaveStatus('Saving…');
+  unfinishedSaveChain = unfinishedSaveChain
+    .then(() => db.from('workout_logs').upsert(row, { onConflict: 'user_id,date' }))
+    .then(({ error }) => {
+      if (error) console.error('Unfinished workout autosave failed', error);
+      setWorkoutSaveStatus(error ? 'Not saved — check connection' : 'Saved as unfinished');
+    })
+    .catch(err => { console.error('Unfinished workout autosave failed', err); setWorkoutSaveStatus('Not saved — check connection'); });
+  return unfinishedSaveChain;
+}
+
+// Save right away if the app is backgrounded / closed mid-workout
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && unfinishedSaveTimer) saveUnfinishedWorkout();
+});
+window.addEventListener('pagehide', () => { if (unfinishedSaveTimer) saveUnfinishedWorkout(); });
+
+// Re-opens an unfinished workout in the form with everything entered so far
+function resumeWorkout(date) {
+  const row = workoutLogs.find(r => r.date === date && isUnfinishedWorkout(r));
+  if (!row) return;
+  showPage('workout');
+  activePlanKey = row.plan_key || null;
+  renderWorkoutForm(exerciseDefsFromHistory(row.exercises), date);
+  workoutTimerStart = row.started_at || null;
+
+  const els = [...document.querySelectorAll('#exerciseList .exercise')];
+  row.exercises.forEach((ex, i) => {
+    const el = els[i];
+    if (!el) return;
+    const setEls = [...el.querySelectorAll('.ex-sets .set')];
+    (ex.sets || []).forEach((vals, si) => {
+      const inputs = setEls[si] ? [...setEls[si].querySelectorAll('input')] : [];
+      inputs.forEach((input, vi) => {
+        const v = vals[vi];
+        input.value = (v === null || v === undefined) ? '' : String(v);
+      });
+    });
+    if (ex.target > 0) {
+      const t = el.querySelector('.ex-target-input');
+      if (t) { t.value = ex.target; applyTarget(el, ex.target); }
+    }
+    if (QUALITY_LEVELS.includes(ex.quality)) {
+      el.dataset.quality = ex.quality;
+      el.querySelectorAll('.quality-opt').forEach(o => {
+        o.classList.toggle('selected', o.dataset.q === ex.quality);
+        o.setAttribute('aria-checked', o.dataset.q === ex.quality);
+      });
+    }
+  });
+  initExerciseCollapseState(document.getElementById('workout'));
+  setWorkoutSaveStatus('Saved as unfinished');
+}
+
+// "Log it" from the unfinished banner: mark it finished without reopening it
+async function finishUnfinishedWorkout(date) {
+  const row = workoutLogs.find(r => r.date === date && isUnfinishedWorkout(r));
+  if (!row) return;
+  const finished = {
+    ...row,
+    user_id: currentUser.id,
+    exercises: row.exercises.map(ex => ({ ...ex, sets: (ex.sets || []).map(set => set.map(v => (v === null || v === undefined) ? 0 : v)) })),
+    duration_minutes: workoutDurationMinutes(row.started_at),
+    status: 'finished'
+  };
+  const { error } = await db.from('workout_logs').upsert(finished, { onConflict: 'user_id,date' });
+  if (error) { alert(`Workout not logged: ${error.message}`); return; }
+  afterWorkoutFinished(finished);
+}
+
+// Logs the open workout (status 'finished') to the date it was started on
+async function logWorkout() {
+  const date = activeWorkoutDate || getToday();
+  const exercises = readWorkoutExercises(true);
+
+  // Make sure a pending/in-flight autosave can't land after the final save
+  clearTimeout(unfinishedSaveTimer);
+  unfinishedSaveTimer = null;
+  await unfinishedSaveChain;
+
+  const row = {
+    user_id: currentUser.id, date, exercises,
+    duration_minutes: workoutDurationMinutes(workoutTimerStart),
+    plan_key: activePlanKey, status: 'finished', started_at: workoutTimerStart
+  };
+  const { error } = await db.from('workout_logs').upsert(row, { onConflict: 'user_id,date' });
+  // Never fail silently: the form stays intact (and keeps auto-saving) so nothing is lost
+  if (error) { alert(`Workout not saved: ${error.message}`); return; }
+  afterWorkoutFinished(row);
+}
+
+function afterWorkoutFinished(row) {
+  workoutLogs = [...workoutLogs.filter(r => r.date !== row.date), row];
   workoutTimerStart = null;
   activePlanKey = null;
+  activeWorkoutDate = null;
   localStorage.removeItem('workoutDraft');
 
-  const chip = document.getElementById('workoutChip');
-  if (!chip.classList.contains('completed')) toggleTask(chip);
+  if (row.date === getToday()) {
+    const chip = document.getElementById('workoutChip');
+    if (!chip.classList.contains('completed')) toggleTask(chip);
+  }
 
   renderWorkoutHistory();
   renderWorkoutSelector();
@@ -2218,7 +2368,8 @@ function bindWorkoutFormListeners(container) {
 
 // Builds and injects the exercise input form into #workout
 // exercises: array of { name, sets (count), isLift, isRun }
-function renderWorkoutForm(exercises) {
+function renderWorkoutForm(exercises, date) {
+  activeWorkoutDate = date || getToday(); // autosave + Log write to this date
   const page = document.getElementById('page-workout');
   page.classList.remove('workout-logged', 'workout-selecting');
   const container = document.getElementById('workout');
@@ -2229,14 +2380,17 @@ function renderWorkoutForm(exercises) {
   // target reps from the latest session that saved one
   const exListOptions = getAllExercises().map(e => `<option value="${e.name}">`).join('');
   const planLabel = WORKOUT_PLAN_META.find(p => p.key === activePlanKey)?.label || 'Workout';
+  const dateLabel = activeWorkoutDate === getToday() ? ''
+    : ` · ${new Date(activeWorkoutDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
   container.innerHTML = `
     <div class="workout-form-head">
       <button type="button" class="ex-link-btn" onclick="cancelWorkout()" title="Back to plans">
         <span class="material-icons">arrow_back</span>
       </button>
-      <span class="wf-title">${planLabel}</span>
+      <span class="wf-title">${planLabel}${dateLabel}</span>
       <span class="wf-progress" id="workoutProgress"></span>
     </div>
+    <div class="wf-save-status" id="workoutSaveStatus">Auto-saves as you go</div>
     <div id="exerciseList">${exercises.map(createExerciseFromHistory).join('')}</div>
     <datalist id="exerciseOptions">${exListOptions}</datalist>
     <button type="button" class="ex-add-toggle" id="addExerciseToggle" onclick="toggleAddExerciseForm(true)">
@@ -2287,14 +2441,16 @@ function toggleAddExerciseForm(open) {
   if (open) document.getElementById('newExName').focus();
 }
 
-// Back to the plan picker. The draft is never auto-restored (see CLAUDE.md),
-// so anything typed is lost — confirm first if there is any.
-function cancelWorkout() {
-  const typed = [...document.querySelectorAll('#workout .set input')].some(i => i.value.trim() !== '');
-  if (typed && !confirm('Discard this workout? Nothing has been logged yet.')) return;
+// Back to the plan picker. Anything entered is already auto-saved as an
+// unfinished workout (flushed here first), so nothing is discarded — the
+// picker lists it with Resume / Log it / Discard.
+async function cancelWorkout() {
+  await saveUnfinishedWorkout();
   activePlanKey = null;
+  activeWorkoutDate = null;
   workoutTimerStart = null;
   localStorage.removeItem('workoutDraft');
+  renderWorkoutHistory();
   renderWorkoutSelector();
 }
 
@@ -2394,9 +2550,10 @@ function renderWorkoutHistory() {
       return `<div class="wh-ex"><span class="wh-exname">${ex.name}${target}</span><span class="wh-exsets">${summary}${quality}</span></div>`;
     }).join('');
     return `
-      <div class="wh-row" onclick="this.classList.toggle('wh-open')">
+      <div class="wh-row${isUnfinishedWorkout(row) ? ' wh-unfinished-row' : ''}" onclick="this.classList.toggle('wh-open')">
         <div class="wh-header">
-          <span class="wh-date">${name}, ${date}</span>
+          <span class="wh-date">${name}, ${date}${isUnfinishedWorkout(row) ? '<span class="wh-unfinished">Unfinished</span>' : ''}</span>
+          ${isUnfinishedWorkout(row) ? `<span class="material-icons wh-resume" title="Resume" onclick="event.stopPropagation(); resumeWorkout('${row.date}')">play_arrow</span>` : ''}
           <span class="wh-dur">${dur}</span>
           <span class="material-icons wh-delete" onclick="event.stopPropagation(); deleteWorkoutRow('${row.date}')">delete</span>
           <span class="material-icons wh-arrow">expand_more</span>
@@ -2468,7 +2625,8 @@ function fitWorkoutHistoryRows() {
 // Deletes a logged workout from history after confirmation, then syncs
 // in-memory state, the chip, and every view that reads workout data
 async function deleteWorkoutRow(date) {
-  if (!confirm(`Delete the workout logged on ${date}?`)) return;
+  const unfinished = isUnfinishedWorkout(workoutLogs.find(r => r.date === date));
+  if (!confirm(unfinished ? `Discard the unfinished workout from ${date}?` : `Delete the workout logged on ${date}?`)) return;
 
   const { error } = await db.from('workout_logs').delete().eq('user_id', currentUser.id).eq('date', date);
   if (error) { alert(`Workout not deleted: ${error.message}`); return; }
@@ -2493,7 +2651,28 @@ function renderWorkoutSelector() {
   // One tap on a day starts it (no separate select-then-Start step); today's
   // plan is marked so it's the obvious choice.
   const todayKey = getDay().toLowerCase();
-  container.innerHTML = `
+  const unfinished = WorkoutHistory.newestFirst(workoutLogs).filter(isUnfinishedWorkout);
+  const unfinishedHtml = unfinished.map(row => {
+    const d = new Date(row.date);
+    const when = row.date === getToday() ? 'Today'
+      : d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+    const withEntries = row.exercises.filter(ex => (ex.sets || []).some(set => set.some(v => v !== null && v !== undefined)) || ex.quality).length;
+    return `
+    <div class="wf-unfinished">
+      <span class="material-icons wf-unfinished-icon">pending_actions</span>
+      <div class="wf-unfinished-text">
+        <span class="wf-unfinished-title">Unfinished workout · ${when}</span>
+        <span class="wf-unfinished-sub">${withEntries} of ${row.exercises.length} exercises started — not logged yet</span>
+      </div>
+      <div class="wf-unfinished-actions">
+        <button type="button" class="btn-primary" onclick="resumeWorkout('${row.date}')">Resume</button>
+        <button type="button" class="btn-primary wf-log-it" onclick="finishUnfinishedWorkout('${row.date}')">Log it</button>
+        <button type="button" class="ex-link-btn" title="Discard" aria-label="Discard unfinished workout" onclick="deleteWorkoutRow('${row.date}')">
+          <span class="material-icons">delete_outline</span></button>
+      </div>
+    </div>`;
+  }).join('');
+  container.innerHTML = unfinishedHtml + `
     <div class="workout-selector-row">
       ${WORKOUT_PLAN_META.map(p => {
         const last = WorkoutHistory.lastWorkoutForPlan(workoutLogs, p.key, WORKOUT_PLANS[p.key], getToday());
@@ -2520,6 +2699,13 @@ function renderWorkoutSelector() {
 // that plan was done (falls back to the hardcoded plan the first time)
 function startWorkout(planKey) {
   if (!WORKOUT_PLANS[planKey]) return;
+  const todays = workoutLogs.find(r => r.date === getToday() && isUnfinishedWorkout(r));
+  if (todays) {
+    if (confirm("You have an unfinished workout from today. Resume it?\n\nOK = resume it · Cancel = start a new one (replaces it once you enter something)")) {
+      resumeWorkout(todays.date);
+      return;
+    }
+  }
   activePlanKey = planKey; // logWorkout() tags the saved row with it
 
   const plan = WORKOUT_PLANS[planKey];

@@ -73,3 +73,9 @@ test('last performed exercise keeps its form-quality rating', () => {
   assert.deepEqual(last.get('situps').sets, [[30]]);
   assert.equal(last.get('wall angels').quality, undefined);
 });
+
+test('unfinished rows (blank fields saved as null) never count as performed', () => {
+  const withDraft = [...logs, row('11/13/2026', [ex('Wall Angels', [null], [null])], 'mon')];
+  withDraft[withDraft.length - 1].status = 'unfinished';
+  assert.deepEqual(lastSetsByExercise(withDraft, TODAY).get('wall angels'), [[12]]);
+});

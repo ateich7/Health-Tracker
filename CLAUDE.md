@@ -30,7 +30,7 @@ assets/             — app icons
 | `sleep_logs` | `user_id, date, hours, rested, timestamp` — unique on `(user_id, date)`; `hours` is nullable (Home logs restedness only) |
 | `prep_logs` | `user_id, date, hours, timestamp` — interview prep hours; unique on `(user_id, date)` |
 | `diet_logs` | `user_id, date, category` (`losing` / `maintaining` / `gaining`), `timestamp` — unique on `(user_id, date)` |
-| `workout_logs` | `user_id, date, exercises` (JSONB array) — unique on `(user_id, date)` |
+| `workout_logs` | `user_id, date, exercises` (JSONB array), `duration_minutes`, `plan_key`, `status` (`unfinished`/`finished`, default finished), `started_at` (ms) — unique on `(user_id, date)` |
 | `custom_exercises` | `user_id, name, is_lift, is_run` — unique on `(user_id, name)` |
 | `psych_logs` | `user_id, date, confidence, stress, low, released, sick` — unique on `(user_id, date)` |
 | `social_logs` | `user_id, date`, one integer column per stakes tier — unique on `(user_id, date)` |
@@ -63,8 +63,8 @@ Read-only dashboard (`updateDeviceCharts()` and friends, near the end of `render
 ### Chip / task-completion state
 Each tab (sleep, signals, workout, social — both sidebar `.nav-item` and mobile `.bottom-nav-item`) has a `.task-dot` on its icon that signals the task is *not yet* done today; it disappears once `toggleTask()` adds `.completed` to the chip. Workout is only needed Mon/Wed/Fri, so `loadData()` adds `.no-task-today` to the workout chip/tab on other days to hide its dot regardless of completion. The standalone Codes button (Signals page) is unrelated to tabs and still uses the old `.chip-check` checkmark, shown when logged.
 
-### Workout drafts
-The active workout form saves to `localStorage` (`saveWorkoutDraft()`) on every input and is cleared on successful save. It is intentionally **not** auto-restored — the Workout page always opens to the plain Mon/Wed/Fri picker.
+### Unfinished workouts (auto-save)
+The open workout form auto-saves to `workout_logs` with `status = 'unfinished'` (debounced ~1s after each change via `saveWorkoutDraft()` → `scheduleUnfinishedSave()`, flushed on `visibilitychange`/`pagehide` and on the back button). Blank fields are stored as `null` in unfinished rows (so a resumed form can tell blank from a real 0); `logWorkout()` / `finishUnfinishedWorkout()` save `status = 'finished'` with blanks as `0`, the long-standing format. The Workout tab's picker lists unfinished rows with Resume / Log it / Discard, and history tags them "Unfinished". Rules: an autosave never overwrites a finished row for the same date; only finished rows mark today's workout chip done; `logWorkout()` waits for any in-flight autosave before its final save; a resumed workout logs to the date it was started (`activeWorkoutDate`); `started_at` keeps the timer across a resume (durations over 3h are saved as null). The old localStorage `workoutDraft` is still written but never read.
 
 ### Workout form: target reps + form quality
 Each exercise in the form has a target-reps stepper (not for runs) and a Low/Med/Hi form-quality rating. Both are saved inside the `exercises` JSONB as optional `target` (int) and `quality` (`low`/`med`/`hi`) — no schema change; old rows simply lack them. The next session's target comes from `WorkoutHistory.lastTargetsByExercise()` (includes today, so a re-opened plan keeps the just-saved target); "Last: …" shows the previous quality via `lastPerformedByExercise()`. An exercise counts as done (auto-collapses, next one opens) only once every set is filled **and** it's rated. Each set row has a one-tap fill button (reps = target, weight = set above or last session's). Tapping a day on the picker starts it immediately; today's plan is highlighted.
